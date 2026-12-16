@@ -297,3 +297,62 @@ TDD cycle:
 If TDD reveals you're testing mock behavior, you've gone wrong.
 
 Fix: Test real behavior or question why you're mocking at all.
+
+---
+
+# Part II: E2E & Real-User Testing Anti-Patterns (AAA Standard)
+
+These anti-patterns allow broken production builds to pass E2E suites silently while a real user immediately hits crashes, white screens, or HTTP 400/500 errors.
+
+## E2E Anti-Pattern 1: Blind `test` Import Without Runtime Error Guards
+
+**The violation:**
+```typescript
+import { test, expect } from '@playwright/test';
+```
+
+**Why this is dangerous:**
+Playwright's raw `test` ONLY checks your explicit assertions. If a click triggers an unhandled React error, `pageerror`, `console.error`, failed request, HTTP 500 Supabase query, or an error toast while the target element still renders (or triggers in a background fetch), the test PASSES and ships the bug to production.
+
+**The fix:** Always import `{ test, expect }` from `./fixtures/strictTest` which automatically attaches listeners for `pageerror`, `console.error`, `requestfailed`, `HTTP >= 400`, `dialog`, error toasts, `ErrorBoundary`, and blank white screens, failing loudly and writing every captured incident + screenshot to `test-results/E2E_ERROR_BACKLOG.md`.
+
+## E2E Anti-Pattern 2: Silent Assertion Swallowing (`try / catch` & `.catch(() => false)`)
+
+**The violation:**
+```typescript
+const visible = await page.getByText('Saved').isVisible().catch(() => false);
+if (await saveBtn.isVisible().catch(() => false)) {
+    await saveBtn.click();
+}
+```
+
+**Why this is dangerous:**
+When a UI redesign changes or breaks a button, `isVisible().catch(() => false)` silently returns `false`, skips the click/assertion, and reports `PASS`. Your test quietly stops testing the feature.
+
+**The fix:** Never swallow visibility or assertion checks. Use explicit `await expect(locator).toBeVisible()` so missing/broken UI fails immediately and gets recorded in the backlog.
+
+## E2E Anti-Pattern 3: Conditional Skipping (`test.skip` without Guarded Hardware Exemption)
+
+**The violation:**
+```typescript
+if (!hasData) test.skip();
+```
+
+**Why this is dangerous:**
+A broken seed or empty API response makes the test skip itself instead of failing, turning green CI into a mirage.
+
+**The fix:** Fail loudly when required state is missing. Only hardware/platform constraints (e.g. missing `window.gc` under Vite) may use `test.skip` and must carry an explicit `// @allow-conditional-skip` justification verified by `scripts/verify-test-quality.mjs`.
+
+## E2E Anti-Pattern 4: Teleport Navigation (`page.goto('/deep/route')` Everywhere)
+
+**The violation:** Every test starts with `page.goto('/orders/123')` and never clicks sidebar links, bottom tabs, or header menus.
+
+**Why this is dangerous:** Real humans enter at `/` and navigate through buttons, drawers, and links. Teleporting misses broken links, missing mobile drawer items, and chunk-loading errors during SPA navigation.
+
+**The fix:** Keep `page.goto('/')` to entry points and unauthenticated redirect checks; drive multi-screen workflows through real visible UI controls on both **Desktop and Mobile** viewports.
+
+## E2E Anti-Pattern 5: Hardcoded Arbitary Sleeps & Missing Negative Paths
+
+**The violation:** `await page.waitForTimeout(3000)` instead of web-first assertions; testing only happy paths.
+
+**The fix:** Use `await expect(locator).toBeVisible()` / `expect.poll(...)`, and pair happy paths with negative scenarios (invalid input validation, offline mode degradation, unauthenticated redirect, 404 recovery, zero horizontal overflow, zero broken images, and zero raw i18n keys).

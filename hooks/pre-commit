@@ -14,6 +14,15 @@ node scripts/verify-memoization.mjs
 node scripts/verify-security-antipatterns.mjs
 node scripts/verify-schema-drift.mjs
 node scripts/verify-supabase-compliance.mjs
+if [ -f .harness/repo-profile.json ]; then
+  node scripts/harness-profile.mjs --check
+fi
+if [ -f .harness/learned-rules.json ]; then
+  node scripts/harness-learn.mjs --verify-fixtures
+fi
+node scripts/harness-run.mjs --changed
 node scripts/verify-component-budget.mjs --staged
 node scripts/verify-design-system.mjs --staged
-npx lint-staged
+if [ -f node_modules/.bin/lint-staged ]; then
+  npx lint-staged
+fi

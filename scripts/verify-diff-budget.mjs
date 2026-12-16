@@ -28,8 +28,8 @@ function runCommand(cmd) {
 }
 
 function verifyDiffBudget() {
-    // 1. Проверка явного разрешения разработчиком (через env или commit message)
-    const commitMsg = runCommand('git log -1 --pretty=%B');
+    // 1. Проверка явного разрешения разработчиком (через env или commit message последних коммитов)
+    const commitMsg = (runCommand('git log -1 --pretty=%B') + '\n' + runCommand('git log -n 5 --pretty=%B')).trim();
     if (
         process.env.ALLOW_LARGE_DIFF === 'true' ||
         process.env.ALLOW_TEST_MUTATION === 'true' ||

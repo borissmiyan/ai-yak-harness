@@ -728,3 +728,18 @@ describe('Property-Based Invariants: calcStageHealth', () => {
   - Автоматическая безопасная интеграция в `package.json`, `.husky/` и `.github/workflows/ci-quality-gate.yml`.
   - **Готовый агентский промпт:** `templates/ai-harness/AGENT_BOOTSTRAP_PROMPT.md`, который разработчик просто вставляет в чат новому агенту (Cursor, Claude Code, Antigravity) для мгновенного включения режима детерминированной дисциплины.
   - **Золотой эталон (Golden Reference):** Репозиторий `Father Work Database` (`johnklayton2001-arch/elconder_test_db`), на который ссылается шаблон, служит живым примером работающей эталонной архитектуры.
+
+---
+
+### 8.12 AAA Real-User E2E Testing, Runtime Error Guards & Automated Backlog Logging
+* **Проблема:** Обычные Playwright-тесты проверяют только то, что явно написано в `expect(...)`. Пока целевой элемент отобразился, фоновый запрос Supabase/API мог вернуть `HTTP 400/500`, в консоль могла упасть ошибка React, мог появиться тост ошибки или белый экран на соседнем роуте — и тест все равно оставался зеленым. Плюс ИИ часто пишет `isVisible().catch(() => false)`, `test.skip` или `waitForTimeout()`, скрывая реальные регрессии.
+* **Решение харнесса (AAA Standard):**
+  - **Hard Gate `npm run check:test-quality` (`scripts/verify-test-quality.mjs`):** Статический AST/текстовый гейт на `pre-commit` и в `CI`, который:
+    1. Запрещает сырой импорт `@playwright/test` в `.spec.ts` (обязателен импорт из `./fixtures/strictTest`);
+    2. Блокирует `.catch(() => false)` / пустые `catch {}`, `waitForTimeout(...)` и `test.skip` без явного обоснования `// @allow-conditional-skip`;
+    3. Проверяет, что unit-тесты содержат реальные `expect(...)` ассерты и используют `verify-no-test-tampering.mjs`.
+  - **Переносимая фикстура `e2e/fixtures/strictTest.ts`:**
+    1. Авто-фикстура `errorGuard` слушает `pageerror`, `console.error`, `requestfailed`, `HTTP >= 400`, неожиданные `dialog`, error-тосты (`[data-error-toast="true"]`, `[data-toast-type="error"]`), `ErrorBoundary` и `blank-screen` (пустой `#root` после загрузки);
+    2. Хелперы реального человека: `assertNoBrokenUiText(page)` (отлов сырых ключей i18n, `NaN`, `undefined`), `assertNoHorizontalOverflow(page)` (адаптивность без горизонтального скролла) и `assertNoBrokenImages(page)` (`naturalWidth > 0`);
+    3. При любом инциденте тест жестко падает, а полный контекст (маршрут, статус/стек, скриншот `error-backlog-failure.png`) автоматически дописывается в `test-results/E2E_ERROR_BACKLOG.md` и `test-results/e2e-error-backlog.json` через `e2e/fixtures/errorBacklogLogger.ts` (очищается в `e2e/global-setup.ts`).
+  - **Cross-Viewport Parity (`configs/playwright.config.snippet.ts`):** Обязательный запуск на **Desktop Chrome (1280x800)** и **Mobile Chrome (Pixel 7)** с сохранением trace/screenshot/video при падении.

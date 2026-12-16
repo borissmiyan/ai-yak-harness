@@ -154,13 +154,70 @@ export function checkLiveMigrationParity(localMigrationFiles, remoteVersions) {
 }
 
 /**
+ * Безопасная проверка .from('table').select('col1, col2') в TypeScript / Edge Functions.
+ * Пропускает '*', PostgREST-связи rel:table(...), !inner, алиасы alias:col,
+ * JSON-операторы (col->>key), динамические template literals и views.
+ */
+export function validateTsSupabaseQueries(tsContent, snapshot, filePath = '') {
+    const violations = [];
+    if (!snapshot || !snapshot.tables) return violations;
+    if (tsContent.includes('@schema-drift-ignore') || tsContent.includes('@harness-ignore: schema-drift')) {
+        return violations;
+    }
+
+    const tables = {};
+    for (const [tName, tData] of Object.entries(snapshot.tables)) {
+        if (tData.isView || !Array.isArray(tData.columns) || tData.columns.length === 0) continue;
+        tables[tName.toLowerCase()] = new Set(tData.columns.map(c => c.toLowerCase()));
+    }
+
+    const queryRegex = /\.from\s*\(\s*['"]([a-zA-Z0-9_]+)['"]\s*\)\s*\.select\s*\(\s*['"]([^'"`${}]+)['"]/g;
+    let m;
+    while ((m = queryRegex.exec(tsContent)) !== null) {
+        const table = m[1].toLowerCase();
+        const selectStr = m[2];
+        const validCols = tables[table];
+        if (!validCols) continue;
+
+        // Strip nested relation blocks `(...)` before splitting by comma
+        let stripped = '';
+        let depth = 0;
+        for (let i = 0; i < selectStr.length; i++) {
+            const ch = selectStr[i];
+            if (ch === '(') depth++;
+            else if (ch === ')') depth = Math.max(0, depth - 1);
+            else if (depth === 0) stripped += ch;
+        }
+
+        const tokens = stripped.split(',').map(s => s.trim()).filter(Boolean);
+        for (const rawTok of tokens) {
+            if (rawTok === '*' || rawTok.includes('(') || rawTok.includes('!') || rawTok.includes('->')) continue;
+            // Handle alias:column syntax (PostgREST: `alias:actual_col`)
+            const colPart = rawTok.includes(':') ? rawTok.split(':').pop().trim() : rawTok;
+            if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(colPart)) continue;
+            if (!validCols.has(colPart.toLowerCase())) {
+                violations.push({
+                    file: filePath,
+                    table,
+                    column: colPart,
+                    validColumns: Array.from(validCols),
+                    message: `Запрос .from('${table}').select(...) обращается к несуществующей колонке '${colPart}'.`,
+                });
+            }
+        }
+    }
+
+    return violations;
+}
+
+/**
  * Основная функция шлюза
  */
 export function verifySchemaDrift(options = {}) {
     console.log('\n🔒 [Schema Drift Gate] Проверка целостности и колонок базы данных...');
 
     // 1. Проверяем флаг разработчика
-    if (process.env.ALLOW_SCHEMA_MUTATION === 'true' || process.env.ALLOW_TEST_MUTATION === 'true') {
+    if (process.env.ALLOW_SCHEMA_MUTATION === 'true') {
         console.log('🛡️ [Schema Drift Gate] Проверка пропущена флагом (ALLOW_SCHEMA_MUTATION=true).');
         return true;
     }
@@ -176,15 +233,24 @@ export function verifySchemaDrift(options = {}) {
     }
 
     if (!snapshot || !snapshot.tables) {
-        console.warn('⚠️ [Schema Drift Gate] Эталонный снимок схемы отсутствует. Запустите npm run db:pull-schema.');
+        const hasMigrations = fs.existsSync(path.join(ROOT_DIR, 'supabase', 'migrations'));
+        if (hasMigrations) {
+            console.error('🛑 [Schema Drift Gate] Эталонный снимок supabase/schema_snapshot.json отсутствует! Запустите: npm run db:pull-schema');
+            process.exit(1);
+        }
         return true;
     }
 
-    // 3. Находим измененные SQL файлы
+    // 3. Находим измененные SQL и TS файлы
     const diffOutput = runCommand('git diff --cached --name-only --diff-filter=ACM') ||
                        runCommand('git diff --name-only --diff-filter=ACM');
     const changedFiles = diffOutput ? diffOutput.split('\n').filter(Boolean) : [];
     const sqlFiles = changedFiles.filter(f => f.startsWith('supabase/migrations/') && f.endsWith('.sql'));
+    const tsFiles = changedFiles.filter(
+        f => (f.startsWith('supabase/functions/') || f.startsWith('src/')) &&
+             (f.endsWith('.ts') || f.endsWith('.tsx')) &&
+             !f.includes('.test.') && !f.includes('.spec.')
+    );
 
     const allViolations = [];
 
@@ -194,6 +260,15 @@ export function verifySchemaDrift(options = {}) {
 
         const content = fs.readFileSync(fullPath, 'utf8');
         const violations = validateSqlColumns(content, snapshot, sqlFile);
+        allViolations.push(...violations);
+    }
+
+    for (const tsFile of tsFiles) {
+        const fullPath = path.resolve(ROOT_DIR, tsFile);
+        if (!fs.existsSync(fullPath)) continue;
+
+        const content = fs.readFileSync(fullPath, 'utf8');
+        const violations = validateTsSupabaseQueries(content, snapshot, tsFile);
         allViolations.push(...violations);
     }
 

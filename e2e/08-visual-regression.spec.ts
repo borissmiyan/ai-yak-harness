@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, assertNoHorizontalOverflow } from './fixtures/strictTest';
 
 /**
  * 🎨 Template Example: Visual Regression & Layout Stability Gate (Pillar 5)
@@ -9,6 +9,7 @@ test.describe('Visual Regression Testing Gate (Template)', () => {
   test('Main layout renders without breaking bounds', async ({ page }) => {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('body')).toBeVisible({ timeout: 15_000 });
+    await assertNoHorizontalOverflow(page);
 
     const mainContainer = page.locator('main, #root, body').first();
     await expect(mainContainer).toBeVisible();

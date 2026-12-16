@@ -334,10 +334,12 @@ Before marking work complete:
 - [ ] Watched each test fail before implementing
 - [ ] Each test failed for expected reason (feature missing, not typo)
 - [ ] Wrote minimal code to pass each test
-- [ ] All tests pass
+- [ ] All tests pass (`npm run check` & `npm run check:test-quality`)
 - [ ] Output pristine (no errors, warnings)
 - [ ] Tests use real code (mocks only if unavoidable)
-- [ ] Edge cases and errors covered
+- [ ] Edge cases and negative paths (validation, offline, auth, 404) covered
+- [ ] All E2E specs import `{ test, expect }` from `./fixtures/strictTest` (no raw `@playwright/test`, no silent `.catch(() => false)`, no `waitForTimeout`)
+- [ ] Both Desktop and Mobile viewports tested with real UI navigation (no white screens, no HTTP >= 400, no `console.error`, `test-results/E2E_ERROR_BACKLOG.md` is empty)
 
 Can't check all boxes? You skipped TDD. Start over.
 

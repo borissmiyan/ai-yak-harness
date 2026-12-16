@@ -346,7 +346,7 @@ export function validateBatchLoops(sqlContent, filePath = '') {
 export function verifySupabaseCompliance(options = {}) {
     console.log('\n🔒 [Supabase Compliance Gate] Проверка безопасности и производительности SQL миграций...');
 
-    if (process.env.ALLOW_SCHEMA_MUTATION === 'true' || process.env.ALLOW_TEST_MUTATION === 'true') {
+    if (process.env.ALLOW_SCHEMA_MUTATION === 'true') {
         console.log('🛡️ [Supabase Compliance Gate] Проверка пропущена флагом (ALLOW_SCHEMA_MUTATION=true).');
         return true;
     }

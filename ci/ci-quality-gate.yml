@@ -55,6 +55,9 @@ jobs:
       - name: 🔒 Verify Supabase Compliance & SQL Performance
         run: node scripts/verify-supabase-compliance.mjs
 
+      - name: 🧪 Verify AAA Test Quality (Zero Silent Skips / Strict E2E)
+        run: node scripts/verify-test-quality.mjs
+
       - name: 🛡️ Run Unified Quality Check (Types + Lint + Tests)
         run: npm run check
 

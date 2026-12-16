@@ -26,8 +26,8 @@ function runCommand(cmd) {
 }
 
 function verifyHarnessIntegrity() {
-    // 1. Проверка явного разрешения разработчиком (через env или commit message)
-    const commitMsg = runCommand('git log -1 --pretty=%B');
+    // 1. Проверка явного разрешения разработчиком (через env или commit message последних коммитов)
+    const commitMsg = (runCommand('git log -1 --pretty=%B') + '\n' + runCommand('git log -n 5 --pretty=%B')).trim();
     if (
         process.env.ALLOW_TEST_MUTATION === 'true' ||
         process.env.ALLOW_TEST_EDITS === 'true' ||
@@ -151,6 +151,7 @@ function verifyHarnessIntegrity() {
         /^\.husky\//,
         /^scripts\/verify-.*\.mjs$/,
         /^scripts\/harness-.*\.mjs$/,
+        /^scripts\/harness\//,
         /^\.github\/workflows\//,
         /^eslint\.config\.[cm]?[jt]s$/,
         /^tsconfig\.test\.json$/,

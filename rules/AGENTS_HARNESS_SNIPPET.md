@@ -98,3 +98,8 @@
    - Любой новый проект в экосистеме AI Yak Harness обязан инициализироваться через интерактивный мастер `.agents/skills/starting-guide/SKILL.md`.
    - Проект обязан последовательно пройти 6 фаз Kickoff (Product DNA -> Git Repo & CI/CD -> Database & Backend -> Hosting & Storage -> Frontend & Design -> AI Harness Injection).
    - При необходимости ручных действий со стороны человека (создание аккаунтов, ввод биллинга, получение API-ключей в сторонних дашбордах) агент обязан следовать протоколу **Human Action Handoff** с предоставлением четкой инструкции и шаблона для вставки секретов.
+
+16. **AAA REAL-USER TESTING & ZERO SILENT FAILURES DOCTRINE:**
+   - **No Blind Playwright Imports:** Все E2E-тесты обязаны импортировать `{ test, expect }` строго из `./fixtures/strictTest` (прямой импорт `@playwright/test` запрещен и блокируется `npm run check:test-quality`).
+   - **Total Error Interception & Backlog:** Фикстура `strictTest` автоматически перехватывает `pageerror`, `console.error`, `requestfailed`, `HTTP >= 400`, `dialog`, error-тосты, `ErrorBoundary` и `blank-screen`, валя тест и записывая отчет + скриншот в `test-results/E2E_ERROR_BACKLOG.md` / `e2e-error-backlog.json`.
+   - **Zero Silent Swallowing & Flake Hacks:** Запрещены `.catch(() => false)`, немотивированные `test.skip` и `waitForTimeout()`. Проверяются Desktop + Mobile потоки и негативные сценарии.

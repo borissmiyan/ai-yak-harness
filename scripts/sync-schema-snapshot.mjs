@@ -2,6 +2,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { buildCumulativeSqlState, loadProjectMigrations } from './harness/sql-parser.mjs';
 
 /**
  * 🔄 Supabase Schema Snapshot Synchronizer (AI Harness Tier-2)
@@ -88,6 +89,60 @@ export async function syncSchemaSnapshot(options = {}) {
         } catch (err) {
             console.warn('⚠️ [Schema Snapshot] Ошибка запроса к PostgREST:', err?.message || err);
         }
+    }
+
+    // Offline deterministic fallback: combine src/core/database.types.ts (if present) + supabase/migrations/*.sql
+    const tables = {};
+    const mergeCols = (tableName, cols, isView = false) => {
+        const key = tableName.toLowerCase();
+        if (!tables[key]) tables[key] = { columns: new Set(), isView };
+        for (const c of cols) tables[key].columns.add(c.toLowerCase());
+    };
+
+    const dbTypesPath = path.join(ROOT_DIR, 'src', 'core', 'database.types.ts');
+    if (fs.existsSync(dbTypesPath)) {
+        const tsText = fs.readFileSync(dbTypesPath, 'utf8');
+        const tablesBlockMatch = tsText.match(/\bpublic:\s*\{\s*\n\s*Tables:\s*\{([\s\S]*?)\n\s{4}\}\n\s{4}Views:/);
+        if (tablesBlockMatch) {
+            const block = tablesBlockMatch[1];
+            const tblRegex = /\n\s{6}([a-zA-Z0-9_]+):\s*\{\s*\n\s{8}Row:\s*\{([\s\S]*?)\n\s{8}\}/g;
+            let m;
+            while ((m = tblRegex.exec(block)) !== null) {
+                const cols = [];
+                for (const cm of m[2].matchAll(/\n\s{10}([a-zA-Z0-9_]+)\s*:/g)) {
+                    cols.push(cm[1]);
+                }
+                if (cols.length > 0) mergeCols(m[1], cols, false);
+            }
+        }
+    }
+
+    const migrations = loadProjectMigrations(ROOT_DIR);
+    if (migrations.length > 0) {
+        const state = buildCumulativeSqlState(migrations);
+        for (const [tableName, tbl] of state.tables.entries()) {
+            mergeCols(tableName, tbl.columns, Boolean(tbl.isView));
+        }
+    }
+
+    const serializedTables = {};
+    for (const [tableName, tbl] of Object.entries(tables)) {
+        serializedTables[tableName] = {
+            columns: Array.from(tbl.columns).sort(),
+            isView: Boolean(tbl.isView),
+        };
+    }
+
+    if (Object.keys(serializedTables).length > 0) {
+        const snapshot = {
+            version: '1.2',
+            source: 'database.types+migrations',
+            updated_at: new Date().toISOString(),
+            tables: serializedTables,
+        };
+        fs.writeFileSync(SNAPSHOT_PATH, JSON.stringify(snapshot, null, 2) + '\n', 'utf8');
+        console.log(`✅ [Schema Snapshot] Офлайн-снимок собран (${Object.keys(serializedTables).length} таблиц/вьюх).`);
+        return snapshot;
     }
 
     // If already exists, return current

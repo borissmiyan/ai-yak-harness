@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures/strictTest';
 
 /**
  * 🧹 Template Example: E2E Memory Leak & Resource Hygiene Gate (Pillar 1)
@@ -7,6 +7,7 @@ import { test, expect } from '@playwright/test';
  */
 test.describe('E2E Memory Leak & Resource Hygiene Gate (Template)', () => {
   test('Repeated navigation across primary routes does not leak excessive JS heap', async ({ page, browserName }) => {
+    // @allow-conditional-skip CDP HeapProfiler is only exposed in Chromium
     test.skip(browserName !== 'chromium', 'CDP HeapProfiler доступен только в Chromium');
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });

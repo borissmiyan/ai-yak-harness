@@ -98,3 +98,9 @@
    - Любой новый проект в экосистеме AI Yak Harness обязан инициализироваться через интерактивный мастер `.agents/skills/starting-guide/SKILL.md`.
    - Проект обязан последовательно пройти 6 фаз Kickoff (Product DNA -> Git Repo & CI/CD -> Database & Backend -> Hosting & Storage -> Frontend & Design -> AI Harness Injection).
    - При необходимости ручных действий со стороны человека (создание аккаунтов, ввод биллинга, получение API-ключей в сторонних дашбордах) агент обязан следовать протоколу **Human Action Handoff** с предоставлением четкой инструкции и шаблона для вставки секретов.
+
+16. **AAA REAL-USER TESTING & ZERO SILENT FAILURES DOCTRINE:**
+   - **No Blind Playwright Imports:** Все E2E-тесты обязаны импортировать `{ test, expect }` строго из `./fixtures/strictTest` (прямой импорт `@playwright/test` запрещен и блокируется `scripts/verify-test-quality.mjs` / `npm run check:test-quality`).
+   - **Total Error Interception & Automated Backlog:** Фикстура `strictTest` автоматически перехватывает `pageerror`, `console.error`, `requestfailed`, `HTTP >= 400`, неожиданные `dialog`, тосты ошибок (`[data-error-toast="true"]`, `[data-toast-type="error"]`, `[data-sonner-toast][data-type="error"]`), `ErrorBoundary` и белый экран (`blank-screen`), валя тест и записывая детальную запись + скриншот в `test-results/E2E_ERROR_BACKLOG.md` и `test-results/e2e-error-backlog.json`.
+   - **Zero Silent Swallowing & Flake Hacks:** Запрещены `.catch(() => false)` на проверках UI, немотивированные `test.skip` (только `// @allow-conditional-skip` для аппаратных ограничений вроде `window.gc`) и `waitForTimeout()`.
+   - **Desktop + Mobile Real-Human Parity:** Критические пользовательские потоки обязаны прогоняться через реальные клики и навигацию на Desktop и Mobile (`Pixel 7`) вьюпортах, включая негативные сценарии (валидация, offline, auth guard, 404).
