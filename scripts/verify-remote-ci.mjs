@@ -57,7 +57,11 @@ async function main() {
     console.log(`📌 Ветка: ${branch}`);
     console.log(`📌 Коммит: ${shortSha} (${headSha})`);
 
-    // 3. Если передан флаг --push, выполняем git push origin <branch>
+    // 3. Если передан флаг --push, запоминаем предыдущий origin/<branch> ДО пуша (для корректного paths-ignore по всему диапазону)
+    const prePushRemoteSha = shouldPush
+        ? runCommand(`git rev-parse origin/${branch} 2>/dev/null`)
+        : '';
+
     if (shouldPush) {
         console.log(`\n🚀 Отправляю изменения в origin/${branch}...`);
         const pushResult = spawnSync('git', ['push', 'origin', branch], { stdio: 'inherit' });
@@ -73,6 +77,24 @@ async function main() {
             console.error(`Сначала выполните: git push origin ${branch}`);
             console.error(`Или запустите сразу: npm run push:verify`);
             process.exit(1);
+        }
+    }
+
+    // 3.5 Проверяем, не попадает ли весь запушенный диапазон коммитов целиком под paths-ignore (docs/assets-only)
+    const changedFilesRaw =
+        prePushRemoteSha && prePushRemoteSha !== headSha
+            ? runCommand(`git diff --name-only ${prePushRemoteSha}..${headSha}`)
+            : runCommand('git diff-tree --no-commit-id --name-only -r HEAD');
+    if (changedFilesRaw) {
+        const changedFiles = changedFilesRaw.split(/\r?\n/).filter(Boolean);
+        const isIgnoredPath = (file) =>
+            file.endsWith('.md') ||
+            file.startsWith('docs/') ||
+            file.startsWith('public/assets/') ||
+            file === 'LICENSE';
+        if (changedFiles.length > 0 && changedFiles.every(isIgnoredPath)) {
+            console.log(`\nℹ️ Коммит ${shortSha} содержит только docs/assets (paths-ignore) — облачный CI пропущен.`);
+            process.exit(0);
         }
     }
 

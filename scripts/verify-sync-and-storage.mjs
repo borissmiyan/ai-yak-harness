@@ -105,6 +105,24 @@ export function auditSyncAndStorage(files, options = {}) {
     const dexieStoresRegex = /\.version\s*\(\s*\d+\s*\)\s*\.stores\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
     const upsertRegex = /\.from\s*\(\s*['"]([a-zA-Z0-9_]+)['"]\s*\)\s*\.upsert\s*\([\s\S]{0,400}?onConflict\s*:\s*['"]([^'"]+)['"]/g;
 
+    // 3. PROFILE_SELECT_COLUMN_DRIFT: auto-detect canonical PROFILE_SELECT_COLUMNS and verify
+    // every full-profile select (>= 10 columns) across src/ and supabase/functions/ includes all columns.
+    const canonicalProfileCols = new Set();
+    const canonicalConstRegex = /\bPROFILE_SELECT_COLUMNS\s*=\s*\n?\s*['"]([^'"]+)['"]/;
+    for (const { relPath, content } of files) {
+        if (!relPath.startsWith('src/')) continue;
+        const cm = canonicalConstRegex.exec(content);
+        if (cm) {
+            for (const col of cm[1].split(',').map(s => s.trim()).filter(Boolean)) {
+                canonicalProfileCols.add(col);
+            }
+            break;
+        }
+    }
+    const profileSelectRegex = /\.from\s*\(\s*['"]profiles['"]\s*\)\s*\.select\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    const syncProfilesSelectRegex = /\bprofiles\s*:\s*['"]([^'"]+)['"]/g;
+    const dexieProfilePutRegex = /db\.profiles\.put\s*\(\s*\{([\s\S]{0,900}?)\}\s*\)/g;
+
     const hasGlobalDexieClear =
         /\.tables\.(?:map|forEach)\s*\([^)]*\.clear\s*\(/.test(cleanupText) ||
         /\bdb\.delete\s*\(/.test(cleanupText) ||
@@ -180,6 +198,148 @@ export function auditSyncAndStorage(files, options = {}) {
                 }
             }
         }
+
+        if (canonicalProfileCols.size >= 10 && !hasIgnoreDirective(content, 'profile-column-parity')) {
+            const checkSelectStr = (selectStr, sourceLabel) => {
+                const cols = new Set(selectStr.split(',').map(s => s.trim()).filter(Boolean));
+                if (cols.size < 10) return; // Narrow query (e.g. .select('id, telegram_id')), not full hydration
+                const missing = [...canonicalProfileCols].filter(c => !cols.has(c));
+                if (missing.length > 0) {
+                    record(
+                        'PROFILE_SELECT_COLUMN_DRIFT',
+                        `${relPath}:${missing.join(',')}`,
+                        relPath,
+                        `Полная выборка profiles (${sourceLabel}) в '${relPath}' пропускает колонки из PROFILE_SELECT_COLUMNS: ${missing.join(', ')}. Это стирает поля профиля при перезагрузке.`
+                    );
+                }
+            };
+
+            profileSelectRegex.lastIndex = 0;
+            let pm;
+            while ((pm = profileSelectRegex.exec(content)) !== null) {
+                checkSelectStr(pm[1], ".from('profiles').select(...)");
+            }
+
+            syncProfilesSelectRegex.lastIndex = 0;
+            let spm;
+            while ((spm = syncProfilesSelectRegex.exec(content)) !== null) {
+                checkSelectStr(spm[1], 'SyncService profiles selection');
+            }
+
+            if (relPath.startsWith('supabase/functions/')) {
+                const efConstMatch = canonicalConstRegex.exec(content);
+                if (efConstMatch) {
+                    checkSelectStr(efConstMatch[1], 'PROFILE_SELECT_COLUMNS');
+                }
+            }
+
+            if (relPath.startsWith('src/') && canonicalProfileCols.has('accepted_legal_version')) {
+                dexieProfilePutRegex.lastIndex = 0;
+                let dpm;
+                while ((dpm = dexieProfilePutRegex.exec(content)) !== null) {
+                    const body = dpm[1];
+                    if (body.includes('has_completed_onboarding') && !body.includes('accepted_legal_version')) {
+                        record(
+                            'DEXIE_PROFILE_PUT_MISSING_FIELD',
+                            `${relPath}:accepted_legal_version`,
+                            relPath,
+                            `Вызов db.profiles.put({...}) в '${relPath}' перезаписывает профиль в Dexie без поля accepted_legal_version.`
+                        );
+                    }
+                }
+            }
+        }
+
+        // 4. MUTATION_PAYLOAD_SPREAD_LEAK: detect dangerous spread-and-blacklist pattern
+        // (`const dbUpdates = { ...updates }; ... delete dbUpdates.camelKey; ... updateItem(..., dbUpdates)`)
+        // that leaks un-blacklisted camelCase fields into mutation_queue -> PostgREST PGRST204 poison pill.
+        if (
+            relPath.startsWith('src/') &&
+            !relPath.endsWith('/dbUtils.ts') &&
+            !hasIgnoreDirective(content, 'mutation-payload-spread')
+        ) {
+            const spreadAssignRegex = /\b(?:const|let)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?::[^=]+)?=\s*\{\s*\.\.\.[a-zA-Z_$][a-zA-Z0-9_$]*\s*\}/g;
+            let sp;
+            while ((sp = spreadAssignRegex.exec(content)) !== null) {
+                const varName = sp[1];
+                const windowAfter = content.slice(sp.index, sp.index + 2000);
+                const hasBlacklistDelete = new RegExp(`\\bdelete\\s+${varName}\\.[a-z]+[A-Z][a-zA-Z0-9]*\\b`).test(windowAfter);
+                const passedToMutation = new RegExp(`\\b(?:updateItem|createItem|createItems)\\s*\\([^)]*\\b${varName}\\b`).test(windowAfter);
+                if (hasBlacklistDelete && passedToMutation) {
+                    record(
+                        'MUTATION_PAYLOAD_SPREAD_LEAK',
+                        `${relPath}:${varName}`,
+                        relPath,
+                        `В '${relPath}' объект '${varName}' собирается через spread + ручной delete camelCase-ключей и передаётся в updateItem/createItem. Используйте явный snake_case allowlist, иначе неучтённые camelCase-поля создадут PGRST204 poison pill в mutation_queue.`
+                    );
+                }
+            }
+        }
+
+        // 5. SYNC_POISON_PILL_GUARD_MISSING: ensure isUnrecoverablePgError classifies
+        // PostgREST unknown-column (PGRST204 / schema cache) and Postgres undefined-column (42703)
+        // as unrecoverable so a single schema-drift entry cannot permanently block mutation_queue.
+        if (
+            relPath.startsWith('src/') &&
+            /\bfunction\s+isUnrecoverablePgError\b/.test(content) &&
+            !hasIgnoreDirective(content, 'sync-poison-pill')
+        ) {
+            const fnIdx = content.search(/\bfunction\s+isUnrecoverablePgError\b/);
+            const fnBody = content.slice(fnIdx, fnIdx + 1600);
+            const handlesPgrst204 = /PGRST204|schema cache/.test(fnBody);
+            const handles42703 = /42703/.test(fnBody);
+            if (!handlesPgrst204 || !handles42703) {
+                record(
+                    'SYNC_POISON_PILL_GUARD_MISSING',
+                    `${relPath}:isUnrecoverablePgError`,
+                    relPath,
+                    `Функция isUnrecoverablePgError в '${relPath}' не обрабатывает ошибки неизвестной колонки (PGRST204 / schema cache и 42703). Одна такая запись в mutation_queue навсегда заблокирует синхронизацию всех последующих мутаций.`
+                );
+            }
+        }
+    }
+
+    // 4. SYNC_CONTEXT_METADATA_WRITE_MISSING: tables that pull `metadata` in SyncService
+    // must persist `metadata` when creating or updating rows in contexts.
+    const syncServiceFile = files.find(f => f.relPath.endsWith('/SyncService.ts'));
+    if (syncServiceFile) {
+        const metadataTables = new Set();
+        const colLineRe = /^\s*([a-z_]+)\s*:\s*['"]([^'"]*\bmetadata\b[^'"]*)['"]/gm;
+        let cm;
+        while ((cm = colLineRe.exec(syncServiceFile.content)) !== null) {
+            metadataTables.add(cm[1]);
+        }
+
+        if (metadataTables.size > 0) {
+            for (const { relPath, content } of files) {
+                if (!relPath.startsWith('src/core/context/')) continue;
+                if (hasIgnoreDirective(content, 'sync-metadata-symmetry')) continue;
+                for (const tbl of metadataTables) {
+                    const createCallRe = new RegExp(`createItem\\s*\\(\\s*['"]${tbl}['"]`);
+                    const updateCallRe = new RegExp(`updateItem\\s*\\(\\s*['"]${tbl}['"]`);
+                    if (createCallRe.test(content) && !/\bmetadata\s*:/.test(content)) {
+                        record(
+                            'SYNC_CONTEXT_METADATA_WRITE_MISSING',
+                            `${relPath}:${tbl}:create`,
+                            relPath,
+                            `Контекст '${relPath}' вызывает createItem('${tbl}', ...), но не сохраняет поле 'metadata', хотя SyncService синхронизирует 'metadata' для таблицы '${tbl}'.`
+                        );
+                    }
+                    const updateMatch = updateCallRe.exec(content);
+                    if (updateMatch) {
+                        const afterUpdate = content.slice(Math.max(0, updateMatch.index - 400), updateMatch.index + 900);
+                        if (!/\bmetadata\b/.test(afterUpdate)) {
+                            record(
+                                'SYNC_CONTEXT_METADATA_WRITE_MISSING',
+                                `${relPath}:${tbl}:update`,
+                                relPath,
+                                `Контекст '${relPath}' вызывает updateItem('${tbl}', ...), но не сохраняет поле 'metadata', хотя SyncService синхронизирует 'metadata' для таблицы '${tbl}'.`
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     const activeKeys = [...baselined, ...violations].map(v => v.key);
@@ -207,6 +367,10 @@ export function verifySyncAndStorage(options = {}) {
 
     const partitionedTables = options.partitionedTables || detectPartitionedTablesFromMigrations(rootDir);
     const filePaths = walkFiles(srcDir, ['.ts', '.tsx'], { ignoreTests: true });
+    const efDir = path.join(rootDir, 'supabase', 'functions');
+    if (fs.existsSync(efDir)) {
+        filePaths.push(...walkFiles(efDir, ['.ts'], { ignoreTests: true }));
+    }
     const files = filePaths.map(fp => ({
         relPath: path.relative(rootDir, fp).replace(/\\/g, '/'),
         content: fs.readFileSync(fp, 'utf8'),

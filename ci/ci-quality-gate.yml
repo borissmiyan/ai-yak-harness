@@ -3,17 +3,56 @@ name: CI Quality Gate
 on:
   push:
     branches: [main, master, dev]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'public/assets/**'
+      - 'LICENSE'
   pull_request:
     branches: [main, master, dev]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'public/assets/**'
+      - 'LICENSE'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: TypeCheck, Lint & Full Quality Gate
+  changes:
+    name: Detect Changed Areas
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sql: ${{ steps.filter.outputs.sql }}
+    steps:
+      - name: Checkout code (push diff)
+        if: github.event_name == 'push'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            sql:
+              - 'supabase/**'
+              - 'scripts/verify-sql-smoke.mjs'
+              - 'scripts/verify-db-security.mjs'
+
+  verify:
+    name: TypeCheck, Lint & Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -55,11 +94,73 @@ jobs:
       - name: 🔒 Verify Supabase Compliance & SQL Performance
         run: node scripts/verify-supabase-compliance.mjs
 
+      - name: 🛡️ Verify Security Anti-Patterns
+        run: node scripts/verify-security-antipatterns.mjs
+
       - name: 🧪 Verify AAA Test Quality (Zero Silent Skips / Strict E2E)
         run: node scripts/verify-test-quality.mjs
 
-      - name: 🛡️ Run Unified Quality Check (Types + Lint + Tests)
+      - name: 🧠 Verify AI Yak Harness (Profile, Immune Memory, Strict Ratchet)
+        run: npm run check:harness
+
+      - name: 🛡️ Run Types & Lint (push fast path; Vitest & Playwright run locally in pre-push)
+        if: github.event_name == 'push'
+        run: npm run check:types && npx eslint src
+
+      - name: 🛡️ Run Unified Quality Check (Types + Lint + Full Vitest on PR/manual)
+        if: github.event_name != 'push'
         run: npm run check
 
       - name: 📦 Production Build Verification
         run: npm run build
+
+      - name: 📏 Verify Production Bundle Size Budget
+        run: node scripts/verify-bundle-budget.mjs --require-dist
+
+  sql-smoke-harness:
+    name: Executable SQL Smoke Gate (PostgreSQL 17)
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.sql == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: harness_smoke_password
+          POSTGRES_DB: harness_smoke_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install PostgreSQL client
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+
+      - name: 🧪 Verify SQL Smoke Runner on Live PostgreSQL 17 (BEGIN..ROLLBACK)
+        env:
+          DATABASE_URL: postgresql://postgres:harness_smoke_password@127.0.0.1:5432/harness_smoke_db
+        run: node scripts/verify-sql-smoke.mjs --file supabase/tests/harness_runner_selftest.sql --require-db
+
+      - name: 🧪 Run Staging SQL Invariants & Live DB Catalog Audit (when secret configured)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_STAGING_DB_URL }}
+        run: |
+          if [ -n "$SUPABASE_DB_URL" ]; then
+            node scripts/verify-sql-smoke.mjs --require-db
+            node scripts/verify-db-security.mjs --live --strict-ratchet
+          else
+            echo "ℹ️ SUPABASE_STAGING_DB_URL secret not configured — skipping staging live SQL audit."
+          fi

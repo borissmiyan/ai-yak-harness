@@ -227,4 +227,19 @@ export function auditUiCraftLayout({ relPath, content, noComments, hasIgnoreDire
             );
         }
     }
+
+    // 5. UI_SPRINGSHEET_SCROLL_OVERFLOW (nested flex-1 overflow-y-auto + max-h-*dvh without min-h-0 inside SpringSheet)
+    if (/<SpringSheet\b/.test(noComments) && !hasIgnoreDirective(content, 'springsheet-scroll')) {
+        for (const t of tags) {
+            if (/\bflex-1\b/.test(t.attrs) && /\boverflow-y-auto\b/.test(t.attrs) && /\bmax-h-\[[^\]]*d?vh\]/.test(t.attrs) && !/\bmin-h-0\b/.test(t.attrs)) {
+                record(
+                    'UI_SPRINGSHEET_SCROLL_OVERFLOW',
+                    'springsheet_nested_scroll',
+                    relPath,
+                    `Файл '${relPath}' использует flex-1 + overflow-y-auto + max-h-*vh без min-h-0 внутри SpringSheet (нижний контент обрезается).`
+                );
+                break;
+            }
+        }
+    }
 }

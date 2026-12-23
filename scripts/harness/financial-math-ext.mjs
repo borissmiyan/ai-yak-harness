@@ -18,7 +18,7 @@ const CLAMP_GUARD_RE = /\b(?:Math\.min|daysInMonth|lastDay|endOfMonth|getDaysInM
 
 const AMOUNT_REDUCE_RE = /\.reduce\s*\(\s*\([^)]*\)\s*=>[^;]*\b(?:amount|Amount)\b/;
 const DISPLAY_CURRENCY_RE = /\b(?:displayCurrency|defaultCurrency|baseCurrency|targetCurrency)\b/;
-const CURRENCY_CONVERT_RE = /\b(?:convertCurrency|convertAmount|convertTo|exchangeRate|getRate|rates\[|\.currency\b|byCurrency|groupByCurrency)\b/;
+const CURRENCY_CONVERT_RE = /\b(?:convertCurrency|convertAmount|convertTo|toBaseCurrency|exchangeRate|getRate|rates\[|byCurrency|groupByCurrency)\b/;
 
 export function auditDateAndCurrencyExt({ relPath, content, isFinancial, profile, hasIgnoreDirective, record }) {
     const clean = stripCommentsStringAware(content);
@@ -78,5 +78,25 @@ export function auditDateAndCurrencyExt({ relPath, content, isFinancial, profile
             relPath,
             `В '${relPath}' суммируются поля .amount при использовании displayCurrency/defaultCurrency, но без convertCurrency или группировки по currency.`
         );
+    }
+
+    // 4. FIN_UNROUNDED_BALANCE_WRITE: arithmetic balance/current_amount updates written to Dexie
+    // must round to cents (`Math.round(... * 100) / 100` or `roundMoney` / `toFixed`) to avoid IEEE-754 drift.
+    if (isFinancial && !hasIgnoreDirective(content, 'balance-rounding')) {
+        const balanceUpdateRe = /db\.\w+\.update\s*\(/;
+        const currentAmtMathRe = /\bcurrent_amount\b[\s\S]{0,120}[+-]\s*[a-zA-Z0-9_]+/;
+        const roundingGuardRe = /\b(?:Math\.round|roundMoney|toFixed)\b/;
+        for (let i = 0; i < lines.length; i++) {
+            if (!balanceUpdateRe.test(lines[i])) continue;
+            const windowText = lines.slice(Math.max(0, i - 10), Math.min(lines.length, i + 4)).join('\n');
+            if (currentAmtMathRe.test(windowText) && !roundingGuardRe.test(windowText)) {
+                record(
+                    'FIN_UNROUNDED_BALANCE_WRITE',
+                    `unrounded_balance:${i + 1}`,
+                    relPath,
+                    `В '${relPath}:${i + 1}' запись арифметически вычисленного current_amount в Dexie без округления до центов (Math.round(x * 100) / 100) — риск дрейфа 1.42e-14.`
+                );
+            }
+        }
     }
 }

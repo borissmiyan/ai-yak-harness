@@ -1,0 +1,22 @@
+{
+  "name": "fintech",
+  "description": "Opt-in universal rule pack for financial/accounting apps. Copy relevant entries into .harness/learned-rules.json.",
+  "rules": [
+    {
+      "id": "NO_LOWERCASE_TX_TYPE_IN_SQL",
+      "description": "Block lowercase transaction type comparisons against uppercase SQL ENUM values.",
+      "paths": ["supabase/migrations/", "supabase/functions/"],
+      "extensions": [".sql", ".ts"],
+      "forbiddenRegex": "\\btype\\s*=\\s*'(?:expense|income|transfer)'",
+      "message": "Используйте uppercase значения ENUM для transaction type в SQL и Edge Functions."
+    },
+    {
+      "id": "NO_PARTIAL_STATUS_EXCLUSION",
+      "description": "Prevent analytics/UI queries from hiding partially settled records by filtering only 'active'.",
+      "paths": ["src/"],
+      "extensions": [".ts", ".tsx"],
+      "forbiddenRegex": "\\.status\\s*===\\s*'active'",
+      "message": "Проверьте, не исключаются ли частично оплаченные/частично выполненные записи (status: 'partial')."
+    }
+  ]
+}

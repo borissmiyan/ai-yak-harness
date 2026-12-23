@@ -1,0 +1,23 @@
+{
+  "name": "offline-sync-dexie",
+  "description": "Opt-in universal rule pack for offline-first apps using Dexie.js + Supabase Realtime sync.",
+  "rules": [
+    {
+      "id": "REQUIRE_REALTIME_SOFT_DELETE_REMOVAL",
+      "description": "Realtime handlers processing synced tables must remove locally cached rows when deleted === true.",
+      "paths": ["src/services/"],
+      "extensions": [".ts"],
+      "requireWhenMatches": "postgres_changes",
+      "requiredRegex": "\\bdeleted\\b",
+      "message": "Обработчик Realtime (postgres_changes) должен учитывать soft-delete (deleted === true) и удалять/скрывать запись в локальной БД."
+    },
+    {
+      "id": "NO_BOT_HARD_DELETE_SYNCED_TABLES",
+      "description": "Prevent server bots from hard-deleting offline-synced rows instead of setting deleted = true.",
+      "paths": ["bot/", "supabase/functions/"],
+      "extensions": [".ts", ".js"],
+      "forbiddenRegex": "\\.delete\\s*\\(\\)\\.eq\\(",
+      "message": "Для синкаемых таблиц используйте soft-delete (update({ deleted: true })) вместо физического .delete()."
+    }
+  ]
+}

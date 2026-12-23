@@ -136,7 +136,10 @@ export async function auditLiveExternalConfig(rootDir, profile = {}) {
             try {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}?key=${geminiKey}`, { signal: controller.signal });
+                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}`, {
+                    headers: { 'x-goog-api-key': geminiKey },
+                    signal: controller.signal,
+                });
                 clearTimeout(timer);
                 if (!res.ok) {
                     violations.push({

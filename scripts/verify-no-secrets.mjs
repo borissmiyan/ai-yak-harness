@@ -82,6 +82,10 @@ function verifyNoSecrets() {
             regex: /\bAIzaSy[a-zA-Z0-9_-]{33}\b/,
         },
         {
+            name: "Google Gemini / Vertex API Key (AQ.)",
+            regex: /\bAQ\.[A-Za-z0-9_-]{40,}\b/,
+        },
+        {
             name: "GitHub Personal Access Token",
             regex: /\b(?:ghp_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{82})\b/,
         },

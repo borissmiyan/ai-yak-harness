@@ -309,6 +309,45 @@ export function auditUiAndI18n(files, options = {}) {
         }
     }
 
+    // 3d. UI_BANNED_COPY_PATTERN: optional profile-driven banned copy rules (`overrides.uiHygiene.bannedCopyPatterns`)
+    const bannedCopyPatterns = Array.isArray(profile?.overrides?.uiHygiene?.bannedCopyPatterns)
+        ? profile.overrides.uiHygiene.bannedCopyPatterns
+        : [];
+    if (bannedCopyPatterns.length > 0) {
+        const localeRawFiles = Array.isArray(options.localeRawFiles) ? options.localeRawFiles : [];
+        const compiled = bannedCopyPatterns
+            .filter(p => p && p.pattern)
+            .map(p => ({ ...p, re: new RegExp(p.pattern, p.flags || 'iu') }));
+
+        for (const rule of compiled) {
+            if (!rule.localesOnly) {
+                for (const { relPath, content } of files) {
+                    if (!relPath.endsWith('.tsx') && !relPath.endsWith('.ts')) continue;
+                    if (hasIgnoreDirective(content, rule.id || 'banned-copy')) continue;
+                    const cleanCode = stripCommentsStringAware(content);
+                    if (rule.re.test(cleanCode)) {
+                        record(
+                            rule.id || 'UI_BANNED_COPY_PATTERN',
+                            `${rule.id || 'UI_BANNED_COPY_PATTERN'}:${relPath}`,
+                            relPath,
+                            rule.message || `Файл '${relPath}' содержит запрещённый фрагмент текста (${rule.pattern}).`
+                        );
+                    }
+                }
+            }
+            for (const { relPath, content } of localeRawFiles) {
+                if (rule.re.test(content)) {
+                    record(
+                        rule.id || 'UI_BANNED_COPY_PATTERN',
+                        `${rule.id || 'UI_BANNED_COPY_PATTERN'}:${relPath}`,
+                        relPath,
+                        rule.message || `Локаль '${relPath}' содержит запрещённый фрагмент текста (${rule.pattern}).`
+                    );
+                }
+            }
+        }
+    }
+
     // 4. I18N_LOCALE_PARITY: normalized base keys (ignoring language-specific plural suffixes) must exist in all locales
     const langs = Array.from(localeKeyMap.keys()).sort();
     if (langs.length >= 2) {
@@ -383,6 +422,14 @@ export function verifyUiAndI18n(options = {}) {
 
     const localesDir = profile?.overrides?.uiHygiene?.localesDir || 'public/locales';
     const localeKeyMap = options.localeKeyMap || loadLocaleKeyMap(rootDir, localesDir);
+    const hasBannedCopy = Array.isArray(profile?.overrides?.uiHygiene?.bannedCopyPatterns) && profile.overrides.uiHygiene.bannedCopyPatterns.length > 0;
+    const localesAbsDir = path.join(rootDir, localesDir);
+    const localeRawFiles = hasBannedCopy && fs.existsSync(localesAbsDir)
+        ? walkFiles(localesAbsDir, ['.json']).map(fp => ({
+            relPath: path.relative(rootDir, fp).replace(/\\/g, '/'),
+            content: fs.readFileSync(fp, 'utf8'),
+        }))
+        : [];
     const filePaths = walkFiles(srcDir, ['.ts', '.tsx'], { ignoreTests: true });
     const files = filePaths.map(fp => ({
         relPath: path.relative(rootDir, fp).replace(/\\/g, '/'),
@@ -392,6 +439,7 @@ export function verifyUiAndI18n(options = {}) {
     const { violations, baselined, staleBaseline, duplicateBaselineCount, unusedLocaleKeys } = auditUiAndI18n(files, {
         profile,
         localeKeyMap,
+        localeRawFiles,
         reportUnused: Boolean(options.reportUnused),
     });
 

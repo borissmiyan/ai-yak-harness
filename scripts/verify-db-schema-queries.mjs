@@ -203,6 +203,34 @@ export function auditSchemaQueries(files, tableCols, profile = {}, rpcMap = null
             }
         }
 
+        // 1b. Table-keyed SELECT dictionary parity (e.g. SyncService `const selections = { debts: '...' }`)
+        if (/\.select\s*\(/.test(content)) {
+            const dictDeclRegex = /\b(?:const|let)\s+(?:[a-zA-Z0-9_]*[Ss]elections|[a-zA-Z0-9_]*SelectColumns)\b[\s\S]{0,80}?=\s*\{([\s\S]*?)\};/g;
+            let dm;
+            while ((dm = dictDeclRegex.exec(content)) !== null) {
+                const body = dm[1];
+                const entryRegex = /['"]?([a-zA-Z_][a-zA-Z0-9_]*)['"]?\s*:\s*(['"`])([\s\S]*?)\2/g;
+                let em;
+                while ((em = entryRegex.exec(body)) !== null) {
+                    const table = em[1].toLowerCase();
+                    const selectExpr = em[3];
+                    if (selectExpr.includes('${') || !selectExpr.includes(',')) continue;
+                    const knownCols = tableCols.get(table);
+                    if (!knownCols || knownCols.size === 0) continue;
+                    for (const col of extractTopLevelSelectColumns(selectExpr)) {
+                        if (!knownCols.has(col)) {
+                            record(
+                                'SCHEMA_QUERY_UNKNOWN_COLUMN',
+                                `${table}.${col}`,
+                                relPath,
+                                `Словарь .select()-проекций для таблицы '${table}' в '${relPath}' обращается к колонке '${col}', отсутствующей в схеме БД.`
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         // 2. WRITE payload & FILTER/ORDER column parity per `.from('table')` statement
         const fromMatches = [...content.matchAll(fromSegmentRegex)];
         for (let idx = 0; idx < fromMatches.length; idx++) {

@@ -137,7 +137,7 @@ const EMOJI_REGEX = /[\u{1F300}-\u{1F5FF}\u{1F600}-\u{1F64F}\u{1F680}-\u{1F6FF}\
 
 const LAYOUT_ANIMATION_PROPS = [
     /\banimate\s*=\s*\{\{\s*[^}]*\b(width|height|top|left|bottom|right|margin|padding)\b/i,
-    /\btransition\s*:\s*[^;]*\b(width|height|top|left|bottom|right|margin|padding)\b/i
+    /\btransition\s*:\s*['"`][^'"`\n;]*\b(width|height|top|left|bottom|right|margin|padding)\b/i
 ];
 
 // WCAG 2.1 AA Color Contrast Math
@@ -209,9 +209,11 @@ for (const filePath of allSourceFiles) {
     }
 
     const lines = content.split('\n');
+    const isTestFile = /\.(test|spec)\.(tsx|jsx|ts|js)$/.test(relPath) || relPath.includes('/__tests__/') || relPath.includes('/tests/');
+    const isGeneratedFile = relPath.endsWith('database.types.ts') || relPath.endsWith('.generated.ts');
 
-    // 1. Проверка лимита 500 строк
-    if (lines.length > 500) {
+    // 1. Проверка лимита 500 строк (исключая тесты и автогенерируемые типы БД)
+    if (!isTestFile && !isGeneratedFile && lines.length > 500) {
         violations.push({
             type: 'FILE_LENGTH_LIMIT',
             file: relPath,
@@ -245,13 +247,18 @@ for (const filePath of allSourceFiles) {
         }
     }
 
-    // 4. Проверка и авто-фикс эмодзи в JSX
-    if (/\.(tsx|jsx)$/.test(filePath)) {
+    // 4. Проверка и авто-фикс эмодзи в JSX (исключая тесты, комментарии и console-логи)
+    if (/\.(tsx|jsx)$/.test(filePath) && !isTestFile) {
         let fileModified = false;
         let neededIcons = new Set();
 
         lines.forEach((line, idx) => {
-            if (line.includes('//') && line.indexOf('//') < line.indexOf('<')) return;
+            const trimmed = line.trim();
+            if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) return;
+            if (/\bconsole\.(log|warn|error|info|debug)\b/.test(line)) return;
+            const commentIdx = line.indexOf('//');
+            const jsxIdx = line.indexOf('<');
+            if (commentIdx !== -1 && (jsxIdx === -1 || commentIdx < jsxIdx)) return;
             if (EMOJI_REGEX.test(line)) {
                 const match = line.match(EMOJI_REGEX);
                 const emoji = match ? match[0] : '';
