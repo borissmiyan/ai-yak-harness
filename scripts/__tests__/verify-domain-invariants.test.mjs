@@ -65,4 +65,26 @@ describe('verify-domain-invariants & harness-learn (Harness v2)', () => {
         expect(res.ok).toBe(false);
         expect(res.errors[0]).toContain('anti-ReDoS');
     });
+
+    it('blocks direct string methods (.trim/.startsWith) on *_id fields to prevent BIGINT TypeError', () => {
+        const files = [
+            {
+                relPath: 'src/features/analytics/engine.ts',
+                content: `export function key(r: any) { return r.equipment_id.trim(); }`,
+            },
+            {
+                relPath: 'src/features/analytics/safe.ts',
+                content: `export function safeKey(r: any) { return String(r.equipment_id ?? '').trim(); }`,
+            },
+            {
+                relPath: 'src/features/analytics/guarded.ts',
+                content: `export function guarded(r: any) { return typeof r.client_id === 'string' ? r.client_id.trim() : ''; }`,
+            },
+        ];
+
+        const { violations } = auditDomainInvariants(files, { baseline: {} }, { rules: [] });
+        expect(violations).toHaveLength(1);
+        expect(violations[0].rule).toBe('UNSAFE_STRING_METHOD_ON_RUNTIME_ID');
+        expect(violations[0].file).toBe('src/features/analytics/engine.ts');
+    });
 });

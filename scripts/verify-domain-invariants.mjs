@@ -64,8 +64,39 @@ export function evaluateLearnedRuleOnContent(rule, content, relPath) {
     };
 }
 
+const UNSAFE_ID_STRING_METHOD_RE =
+    /\b[a-zA-Z0-9_]+\.[a-zA-Z0-9_]*_id\s*\??\.\s*(?:trim|startsWith|endsWith|toLowerCase|toUpperCase|split|replace)\s*\(/g;
+
+function findUnsafeIdStringMethods(content, relPath) {
+    if (!relPath.endsWith('.ts') && !relPath.endsWith('.tsx')) return [];
+    if (!content || content.length > MAX_REGEX_INPUT_BYTES) return [];
+    if (hasIgnoreDirective(content, 'UNSAFE_STRING_METHOD_ON_RUNTIME_ID')) return [];
+
+    const hits = [];
+    const lines = content.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+        if (/typeof\s+[^&|]+===\s*['"]string['"]/.test(line)) continue;
+        UNSAFE_ID_STRING_METHOD_RE.lastIndex = 0;
+        let match;
+        while ((match = UNSAFE_ID_STRING_METHOD_RE.exec(line)) !== null) {
+            const snippet = match[0].replace(/\($/, '');
+            hits.push({
+                rule: 'UNSAFE_STRING_METHOD_ON_RUNTIME_ID',
+                key: `UNSAFE_STRING_METHOD_ON_RUNTIME_ID:${relPath}:${snippet}`,
+                file: relPath,
+                line: i + 1,
+                message: `Строка ${i + 1}: прямой вызов строкового метода '${snippet}()' на *_id поле. В Postgres/IndexedDB ID может прийти числом (BIGINT) и вызвать TypeError в рантайме. Используйте String(val ?? '').trim() или typeof val === 'string'.`,
+            });
+        }
+    }
+    return hits;
+}
+
 /**
- * Pure audit function for privacy guards + learned rules.
+ * Pure audit function for privacy guards + learned rules + universal runtime ID invariants.
  */
 export function auditDomainInvariants(files, profile = {}, learned = { rules: [] }) {
     const privacyGuards = profile?.overrides?.privacyGuards || [];
@@ -114,6 +145,11 @@ export function auditDomainInvariants(files, profile = {}, learned = { rules: []
             }
             const hit = evaluateLearnedRuleOnContent(rule, content, relPath);
             if (hit) record(hit);
+        }
+
+        // 3. Universal invariant: no raw string methods on *_id properties (BIGINT runtime crash guard)
+        for (const hit of findUnsafeIdStringMethods(content, relPath)) {
+            record(hit);
         }
     }
 
